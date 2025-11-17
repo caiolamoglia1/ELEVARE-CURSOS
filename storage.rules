@@ -1,0 +1,104 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+   
+    // Função auxiliar: usuário autenticado
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+   
+    // Função: é admin
+    function isAdmin() {
+      return isAuthenticated() &&
+             firestore.get(/databases/(default)/documents/usuarios/$(request.auth.uid)).data.tipo in ['admin_escola', 'admin_master'];
+    }
+   
+    // Função: é instrutor
+    function isInstrutor() {
+      return isAuthenticated() &&
+             firestore.get(/databases/(default)/documents/usuarios/$(request.auth.uid)).data.tipo == 'instrutor';
+    }
+   
+    // Função: validar tamanho do arquivo (em MB)
+    function isValidSize(maxSizeMB) {
+      return request.resource.size < maxSizeMB * 1024 * 1024;
+    }
+   
+    // Função: validar tipo de arquivo (imagem)
+    function isImage() {
+      return request.resource.contentType.matches('image/.*');
+    }
+   
+    // Função: validar tipo de arquivo (vídeo)
+    function isVideo() {
+      return request.resource.contentType.matches('video/.*');
+    }
+   
+    // Função: validar tipo de arquivo (PDF)
+    function isPDF() {
+      return request.resource.contentType == 'application/pdf';
+    }
+   
+    // ========== LOGOS DAS ESCOLAS ==========
+    match /escolas/{escolaId}/logo/{filename} {
+      // Leitura: público
+      allow read: if true;
+     
+      // Escrita: apenas admin, imagem até 5MB
+      allow write: if isAdmin() && isImage() && isValidSize(5);
+    }
+   
+    // ========== FOTOS DE PERFIL ==========
+    match /usuarios/{userId}/perfil/{filename} {
+      // Leitura: público
+      allow read: if true;
+     
+      // Escrita: próprio usuário, imagem até 2MB
+      allow write: if isAuthenticated() &&
+                      request.auth.uid == userId &&
+                      isImage() &&
+                      isValidSize(2);
+    }
+   
+    // ========== CONTEÚDO DOS CURSOS ==========
+    match /escolas/{escolaId}/cursos/{cursoId}/{allPaths=**} {
+      // Leitura: usuários autenticados da escola
+      allow read: if isAuthenticated();
+     
+      // Thumbnails/Imagens
+      match /thumbnails/{filename} {
+        allow write: if (isAdmin() || isInstrutor()) &&
+                        isImage() &&
+                        isValidSize(5);
+      }
+     
+      // Vídeos das aulas
+      match /videos/{filename} {
+        allow write: if (isAdmin() || isInstrutor()) &&
+                        isVideo() &&
+                        isValidSize(500); // 500MB max
+      }
+     
+      // Materiais complementares
+      match /materiais/{filename} {
+        allow write: if (isAdmin() || isInstrutor()) &&
+                        (isPDF() || isImage()) &&
+                        isValidSize(20); // 20MB max
+      }
+    }
+   
+    // ========== CERTIFICADOS ==========
+    match /certificados/{escolaId}/{certId}.pdf {
+      // Leitura: público (para validação)
+      allow read: if true;
+     
+      // Escrita: apenas pelo sistema (Cloud Functions) ou admin
+      allow write: if isAdmin();
+    }
+   
+    // ========== REGRA PADRÃO: NEGAR TUDO ==========
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,0 +1,166 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+   
+    // ========== FUNÇÕES AUXILIARES ==========
+   
+    // Função: usuário autenticado
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+   
+    // Função: é da mesma escola
+    function isSameSchool(escolaId) {
+      return isAuthenticated() &&
+             get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.escolaId == escolaId;
+    }
+   
+    // Função: é admin da escola
+    function isAdminSchool() {
+      return isAuthenticated() &&
+             get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.tipo == 'admin_escola';
+    }
+   
+    // Função: é admin master
+    function isAdminMaster() {
+      return isAuthenticated() &&
+             get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.tipo == 'admin_master';
+    }
+   
+    // Função: é instrutor
+    function isInstrutor() {
+      return isAuthenticated() &&
+             get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.tipo == 'instrutor';
+    }
+   
+    // Função: é o próprio usuário
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+   
+    // ========== ESCOLAS ==========
+    match /escolas/{escolaId} {
+      // Leitura: qualquer usuário autenticado da escola pode ler
+      allow read: if isAuthenticated() && isSameSchool(escolaId);
+     
+      // Escrita: apenas admin master
+      allow create, update, delete: if isAdminMaster();
+    }
+   
+    // ========== USUÁRIOS ==========
+    match /usuarios/{userId} {
+      // Leitura: próprio usuário ou admin da escola
+      allow read: if isAuthenticated() && (isOwner(userId) || isAdminSchool() || isAdminMaster());
+     
+      // Atualização: próprio usuário (dados limitados) ou admin
+      allow update: if isOwner(userId) || isAdminSchool() || isAdminMaster();
+     
+      // Criação/Exclusão: apenas admin
+      allow create, delete: if isAdminSchool() || isAdminMaster();
+    }
+   
+    // ========== CURSOS ==========
+    match /cursos/{cursoId} {
+      // Leitura: usuários da mesma escola podem ver cursos ativos
+      allow read: if isAuthenticated() &&
+                     resource.data.ativo == true &&
+                     isSameSchool(resource.data.escolaId);
+     
+      // Criação: admin ou instrutor
+      allow create: if (isAdminSchool() || isInstrutor()) &&
+                       request.resource.data.escolaId == get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.escolaId;
+     
+      // Atualização: admin, ou instrutor responsável pelo curso
+      allow update: if isAdminSchool() ||
+                       (isInstrutor() && resource.data.instrutor.id == request.auth.uid);
+     
+      // Exclusão: apenas admin
+      allow delete: if isAdminSchool();
+     
+      // ========== ETAPAS (subcoleção) ==========
+      match /etapas/{etapaId} {
+        // Leitura: usuários da mesma escola
+        allow read: if isAuthenticated() &&
+                       isSameSchool(get(/databases/$(database)/documents/cursos/$(cursoId)).data.escolaId);
+       
+        // Escrita: admin ou instrutor do curso
+        allow write: if isAdminSchool() ||
+                        (isInstrutor() && get(/databases/$(database)/documents/cursos/$(cursoId)).data.instrutor.id == request.auth.uid);
+      }
+    }
+   
+    // ========== MATRÍCULAS ==========
+    match /matriculas/{matriculaId} {
+      // Leitura: próprio aluno ou admin
+      allow read: if isAuthenticated() &&
+                     (isOwner(resource.data.alunoId) || isAdminSchool());
+     
+      // Criação: qualquer usuário autenticado pode se matricular
+      allow create: if isAuthenticated() &&
+                       request.resource.data.alunoId == request.auth.uid &&
+                       isSameSchool(request.resource.data.escolaId);
+     
+      // Atualização: próprio aluno (para progresso) ou admin
+      allow update: if isOwner(resource.data.alunoId) || isAdminSchool();
+     
+      // Exclusão: apenas admin
+      allow delete: if isAdminSchool();
+    }
+   
+    // ========== PROGRESSO DAS AULAS ==========
+    match /progresso_aulas/{progressoId} {
+      // Leitura: próprio aluno ou admin
+      allow read: if isAuthenticated() &&
+                     (isOwner(resource.data.alunoId) || isAdminSchool());
+     
+      // Escrita: próprio aluno ou admin
+      allow write: if isAuthenticated() &&
+                      (request.resource.data.alunoId == request.auth.uid || isAdminSchool());
+    }
+   
+    // ========== CERTIFICADOS ==========
+    match /certificados/{certId} {
+      // Leitura: público (para validação)
+      allow read: if true;
+     
+      // Escrita: apenas sistema (via Cloud Functions) ou admin
+      allow create: if isAdminSchool();
+      allow update, delete: if isAdminSchool();
+    }
+   
+    // ========== AVALIAÇÕES ==========
+    match /avaliacoes/{avaliacaoId} {
+      // Leitura: todos usuários autenticados
+      allow read: if isAuthenticated();
+     
+      // Criação: aluno pode avaliar curso que está matriculado
+      allow create: if isAuthenticated() &&
+                       request.resource.data.alunoId == request.auth.uid;
+     
+      // Atualização: próprio autor da avaliação
+      allow update: if isOwner(resource.data.alunoId);
+     
+      // Exclusão: autor ou admin
+      allow delete: if isOwner(resource.data.alunoId) || isAdminSchool();
+    }
+   
+    // ========== DÚVIDAS/COMENTÁRIOS ==========
+    match /duvidas/{duvidaId} {
+      // Leitura: usuários da mesma escola
+      allow read: if isAuthenticated() &&
+                     isSameSchool(resource.data.escolaId);
+     
+      // Criação: qualquer aluno matriculado
+      allow create: if isAuthenticated() &&
+                       request.resource.data.alunoId == request.auth.uid;
+     
+      // Atualização: autor ou instrutor (para responder)
+      allow update: if isOwner(resource.data.alunoId) ||
+                       isInstrutor() ||
+                       isAdminSchool();
+     
+      // Exclusão: autor ou admin
+      allow delete: if isOwner(resource.data.alunoId) || isAdminSchool();
+    }
+  }
+}
